@@ -1,18 +1,7 @@
-mod crypto_backup;
-mod group_engine;
-mod group_thread;
-mod local_bridge;
 mod manager;
-mod mcp_gateway;
 mod models;
-mod muse_code;
-mod muse_code_proxy;
 mod muse_scripts;
-mod proxy_relay;
-mod relay;
-mod relay_vault;
 mod updater;
-mod usage;
 
 use manager::AppManager;
 use serde_json::Value;
@@ -62,28 +51,18 @@ pub fn run() {
     .manage(Arc::clone(&mgr))
     .setup(move |app| {
       let show_item = MenuItemBuilder::with_id("tray_toggle", "显示 / 隐藏 Muse Switcher").build(app)?;
-      let upd_item = MenuItemBuilder::with_id("tray_update", "检查更新…").build(app)?;
       let quit_item = MenuItemBuilder::with_id("tray_quit", "退出 Muse Switcher").build(app)?;
       let tray_menu = MenuBuilder::new(app)
         .item(&show_item)
-        .item(&upd_item)
         .separator()
         .item(&quit_item)
         .build()?;
 
-      let mgr_tray = Arc::clone(&mgr);
       let mut tray_builder = TrayIconBuilder::with_id("muse-switcher-tray")
         .tooltip("Muse Switcher")
         .menu(&tray_menu)
         .on_menu_event(move |app_handle, ev| match ev.id().as_ref() {
           "tray_toggle" => toggle_main_window(app_handle),
-          "tray_update" => {
-            let m = Arc::clone(&mgr_tray);
-            let a = app_handle.clone();
-            tauri::async_runtime::spawn(async move {
-              let _ = m.perform_update_check(&a, false).await;
-            });
-          }
           "tray_quit" => {
             QUIT_REQUESTED.store(true, Ordering::SeqCst);
             if let Some(tray) = app_handle.remove_tray_by_id("muse-switcher-tray") {
@@ -169,7 +148,6 @@ pub fn run() {
         LogicalSize::new(init_w, init_h),
       )?;
 
-      spawn_global_quick_send_hotkey(app.handle().clone());
       spawn_single_instance_wake_listener(app.handle().clone(), Arc::clone(&mgr));
 
       let app_for_ev = app.handle().clone();
@@ -221,272 +199,6 @@ pub fn run() {
 }
 
 #[cfg(target_os = "windows")]
-static HOTKEY_THREAD_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-#[cfg(target_os = "windows")]
-static HOTKEY_PACKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-#[cfg(target_os = "windows")]
-pub fn parse_win32_hotkey(raw: &str) -> Option<(u32, u32)> {
-  const MOD_ALT: u32 = 0x0001;
-  const MOD_CONTROL: u32 = 0x0002;
-  const MOD_SHIFT: u32 = 0x0004;
-  const MOD_WIN: u32 = 0x0008;
-  const MOD_NOREPEAT: u32 = 0x4000;
-  let mut mods: u32 = MOD_NOREPEAT;
-  let mut vk: Option<u32> = None;
-  for part in raw.split('+').map(str::trim).filter(|s| !s.is_empty()) {
-    match part.to_ascii_lowercase().as_str() {
-      "ctrl" | "control" => mods |= MOD_CONTROL,
-      "alt" | "option" | "opt" => mods |= MOD_ALT,
-      "shift" => mods |= MOD_SHIFT,
-      "meta" | "cmd" | "command" | "super" | "win" => mods |= MOD_WIN,
-      "space" => vk = Some(0x20),
-      other => {
-        if other.len() == 1 {
-          let b = other.as_bytes()[0].to_ascii_uppercase();
-          if b.is_ascii_uppercase() || b.is_ascii_digit() {
-            vk = Some(b as u32);
-          } else {
-            return None;
-          }
-        } else if let Some(num_s) = other.strip_prefix('f') {
-          if let Ok(n) = num_s.parse::<u32>() {
-            if (1..=12).contains(&n) {
-              vk = Some(0x70 + (n - 1));
-            } else {
-              return None;
-            }
-          } else {
-            return None;
-          }
-        } else {
-          return None;
-        }
-      }
-    }
-  }
-  let has_primary = (mods & (MOD_CONTROL | MOD_ALT | MOD_WIN)) != 0;
-  if !has_primary {
-    return None;
-  }
-  vk.map(|k| (mods, k))
-}
-
-#[cfg(target_os = "windows")]
-const HOTKEY_REQ_PENDING: u8 = 0;
-#[cfg(target_os = "windows")]
-const HOTKEY_REQ_COMMITTED: u8 = 1;
-#[cfg(target_os = "windows")]
-const HOTKEY_REQ_CANCELLED: u8 = 2;
-
-#[cfg(target_os = "windows")]
-struct HotkeyRebindReq {
-  id: u64,
-  mods: u32,
-  vk: u32,
-  state: std::sync::Arc<std::sync::atomic::AtomicU8>,
-  reply: std::sync::mpsc::Sender<bool>,
-}
-
-#[cfg(target_os = "windows")]
-static HOTKEY_REQ_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-#[cfg(target_os = "windows")]
-static HOTKEY_PENDING_REQ: std::sync::OnceLock<std::sync::Mutex<Option<HotkeyRebindReq>>> =
-  std::sync::OnceLock::new();
-
-#[cfg(target_os = "windows")]
-pub fn update_global_quick_send_hotkey(raw: &str) -> Result<(), String> {
-  let (mods, vk) = parse_win32_hotkey(raw).ok_or_else(|| format!("无效的快捷键组合: {raw}"))?;
-  let packed = ((mods as u64) << 32) | (vk as u64);
-  let tid = HOTKEY_THREAD_ID.load(Ordering::SeqCst);
-  if tid == 0 {
-    HOTKEY_PACKED.store(packed, Ordering::SeqCst);
-    return Ok(());
-  }
-  let req_id = HOTKEY_REQ_SEQ.fetch_add(1, Ordering::SeqCst);
-  let state = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(HOTKEY_REQ_PENDING));
-  let (tx, rx) = std::sync::mpsc::channel::<bool>();
-  let lock = HOTKEY_PENDING_REQ.get_or_init(|| std::sync::Mutex::new(None));
-  if let Ok(mut guard) = lock.lock() {
-    if let Some(old) = guard.take() {
-      let _ = old.state.compare_exchange(
-        HOTKEY_REQ_PENDING,
-        HOTKEY_REQ_CANCELLED,
-        Ordering::SeqCst,
-        Ordering::SeqCst,
-      );
-    }
-    *guard = Some(HotkeyRebindReq {
-      id: req_id,
-      mods,
-      vk,
-      state: std::sync::Arc::clone(&state),
-      reply: tx,
-    });
-  }
-  #[link(name = "user32")]
-  extern "system" {
-    fn PostThreadMessageW(id_thread: u32, msg: u32, wparam: usize, lparam: isize) -> i32;
-  }
-  const WM_APP_REBIND: u32 = 0x8001;
-  let posted = unsafe { PostThreadMessageW(tid, WM_APP_REBIND, 0, 0) != 0 };
-  if !posted {
-    let _ = state.compare_exchange(
-      HOTKEY_REQ_PENDING,
-      HOTKEY_REQ_CANCELLED,
-      Ordering::SeqCst,
-      Ordering::SeqCst,
-    );
-    if let Ok(mut guard) = lock.lock() {
-      if guard.as_ref().map(|r| r.id) == Some(req_id) {
-        let _ = guard.take();
-      }
-    }
-    return Err("热键线程暂不可用，请重试".into());
-  }
-  match rx.recv_timeout(std::time::Duration::from_millis(1200)) {
-    Ok(true) => Ok(()),
-    Ok(false) => Err(format!("全局快捷键 {raw} 已被系统或其他应用占用，已恢复原绑定")),
-    Err(_) => {
-      // Single atomic CAS arbitrates timeout vs commit: only one side can win.
-      match state.compare_exchange(
-        HOTKEY_REQ_PENDING,
-        HOTKEY_REQ_CANCELLED,
-        Ordering::SeqCst,
-        Ordering::SeqCst,
-      ) {
-        Ok(_) => {
-          if let Ok(mut guard) = lock.lock() {
-            if guard.as_ref().map(|r| r.id) == Some(req_id) {
-              let _ = guard.take();
-            }
-          }
-          Err("等待系统热键注册超时，已保留原绑定".into())
-        }
-        Err(HOTKEY_REQ_COMMITTED) => Ok(()),
-        Err(_) => Err("等待系统热键注册超时，已保留原绑定".into()),
-      }
-    }
-  }
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn update_global_quick_send_hotkey(_raw: &str) -> Result<(), String> {
-  Ok(())
-}
-
-#[cfg(target_os = "windows")]
-fn spawn_global_quick_send_hotkey(app: AppHandle) {
-  #[repr(C)]
-  struct Point {
-    x: i32,
-    y: i32,
-  }
-  #[repr(C)]
-  struct Msg {
-    hwnd: *mut std::ffi::c_void,
-    message: u32,
-    wparam: usize,
-    lparam: isize,
-    time: u32,
-    pt: Point,
-    lprivate: u32,
-  }
-  #[link(name = "user32")]
-  extern "system" {
-    fn RegisterHotKey(hwnd: *mut std::ffi::c_void, id: i32, fs_modifiers: u32, vk: u32) -> i32;
-    fn UnregisterHotKey(hwnd: *mut std::ffi::c_void, id: i32) -> i32;
-    fn GetMessageW(lp_msg: *mut Msg, hwnd: *mut std::ffi::c_void, min: u32, max: u32) -> i32;
-    fn PeekMessageW(lp_msg: *mut Msg, hwnd: *mut std::ffi::c_void, min: u32, max: u32, remove: u32) -> i32;
-  }
-  #[link(name = "kernel32")]
-  extern "system" {
-    fn GetCurrentThreadId() -> u32;
-  }
-  const WM_HOTKEY: u32 = 0x0312;
-  const WM_APP_REBIND: u32 = 0x8001;
-
-  std::thread::spawn(move || unsafe {
-    let mut msg = std::mem::zeroed::<Msg>();
-    // Force Win32 to create this thread's message queue BEFORE publishing thread ID
-    let _ = PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, 0);
-    let tid = GetCurrentThreadId();
-    HOTKEY_THREAD_ID.store(tid, Ordering::SeqCst);
-    let initial = HOTKEY_PACKED.load(Ordering::SeqCst);
-    let (mut cur_mods, mut cur_vk) = if initial != 0 {
-      ((initial >> 32) as u32, (initial & 0xFFFF_FFFF) as u32)
-    } else {
-      (0x4005, 0x4D)
-    };
-    let _ = RegisterHotKey(std::ptr::null_mut(), 1, cur_mods, cur_vk);
-    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-      if msg.message == WM_APP_REBIND {
-        let req_opt = HOTKEY_PENDING_REQ
-          .get()
-          .and_then(|lock| lock.lock().ok())
-          .and_then(|mut guard| guard.take());
-        let Some(req) = req_opt else {
-          continue;
-        };
-        if req.state.load(Ordering::SeqCst) != HOTKEY_REQ_PENDING {
-          continue;
-        }
-        let _ = UnregisterHotKey(std::ptr::null_mut(), 1);
-        let ok = if req.vk != 0 {
-          RegisterHotKey(std::ptr::null_mut(), 1, req.mods, req.vk) != 0
-        } else {
-          false
-        };
-        let committed = ok
-          && req
-            .state
-            .compare_exchange(
-              HOTKEY_REQ_PENDING,
-              HOTKEY_REQ_COMMITTED,
-              Ordering::SeqCst,
-              Ordering::SeqCst,
-            )
-            .is_ok();
-        if committed {
-          cur_mods = req.mods;
-          cur_vk = req.vk;
-          let next_packed = ((cur_mods as u64) << 32) | (cur_vk as u64);
-          HOTKEY_PACKED.store(next_packed, Ordering::SeqCst);
-          let _ = req.reply.send(true);
-        } else {
-          if ok {
-            let _ = UnregisterHotKey(std::ptr::null_mut(), 1);
-          }
-          let _ = RegisterHotKey(std::ptr::null_mut(), 1, cur_mods, cur_vk);
-          if !ok {
-            let _ = req.state.compare_exchange(
-              HOTKEY_REQ_PENDING,
-              HOTKEY_REQ_CANCELLED,
-              Ordering::SeqCst,
-              Ordering::SeqCst,
-            );
-            let _ = req.reply.send(false);
-          }
-        }
-      } else if msg.message == WM_HOTKEY && msg.wparam == 1 {
-        if let Some(win) = app.get_window("main") {
-          let _ = win.unminimize();
-          let _ = win.show();
-          let _ = win.set_focus();
-        }
-        if let Some(wv) = app.get_webview("manager") {
-          let _ = wv.eval("window.__museOpenQuickSend && window.__museOpenQuickSend();");
-        }
-      }
-    }
-  });
-}
-
-#[cfg(not(target_os = "windows"))]
-fn spawn_global_quick_send_hotkey(_app: AppHandle) {}
-
-#[cfg(target_os = "windows")]
 static SINGLE_INSTANCE_MUTEX_HANDLE: std::sync::atomic::AtomicUsize =
   std::sync::atomic::AtomicUsize::new(0);
 
@@ -533,13 +245,11 @@ fn acquire_single_instance_or_wake_existing() -> bool {
   let mutex_name = encode_wide_z("Local\\MuseSwitcherSingleInstanceMutex");
   let handle = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
   if handle.is_null() {
-    // Fail-open if OS refuses mutex creation so app still launches
     return true;
   }
   let err = unsafe { GetLastError() };
   if err == ERROR_ALREADY_EXISTS {
     unsafe {
-      // ASFW_ANY (0xFFFFFFFF): allow the running instance to foreground itself when woken
       let _ = AllowSetForegroundWindow(0xFFFF_FFFF);
     }
     let wake_name = encode_wide_z("Local\\MuseSwitcherSingleInstanceWake");

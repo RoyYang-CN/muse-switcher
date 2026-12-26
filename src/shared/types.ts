@@ -57,15 +57,15 @@ export interface MuseAccountRecord {
   note: string;
   createdAtMs: number;
   autoAlias: boolean;
-  proxyUrl: string | null;
+  proxyUrl?: string | null;
   timezone: string | null;
   avatarUrl: string | null;
   quotaText: string | null;
   quotaPercent: number | null;
   quotaDetail: QuotaDetail | null;
   authState: AuthState;
-  cookieExpiresAtMs: number | null;
-  cookieSessionOnly: boolean;
+  cookieExpiresAtMs?: number | null;
+  cookieSessionOnly?: boolean;
   lastSyncedAtMs: number | null;
   pinned?: boolean;
   tags?: string[];
@@ -476,18 +476,19 @@ export interface AppSettings {
   theme: ThemeMode;
   language?: LanguageMode;
   minimizeToTray: boolean;
-  globalShortcut: string;
+  globalShortcut?: string;
   quickSendHotkey?: string;
   autoApprove: boolean;
+  autoApprovePreferSingle?: boolean;
   isolateSameProxyKeepAlive: boolean;
   sameProxyWarmLimit?: number;
   proxyConflictAlertMode?: ProxyConflictAlertMode;
   pauseBackgroundConnections?: boolean;
   desktopNotifications?: boolean;
   silentSyncIntervalMins: number;
-  skillsWatchDir: string;
+  skillsWatchDir?: string;
   downloadDir?: string;
-  webdav: WebDavConfig;
+  webdav?: WebDavConfig;
   autoCheckUpdates?: boolean;
   autoWarmupOnStart?: boolean;
   relay?: RelayConfig;
@@ -497,6 +498,7 @@ export interface AppSettings {
 
 export type UpdateStatusKind =
   | "idle"
+  | "disabled"
   | "checking"
   | "available"
   | "up_to_date"
@@ -613,22 +615,22 @@ export interface ManagerSnapshot {
   accountErrors: AccountPageError[];
   accountBotStates?: AccountBotState[];
   syncingAccountIds?: string[];
-  groupChats: GroupChatRecord[];
-  activeGroupId: string | null;
-  externalAgents: ExternalAgentRecord[];
+  groupChats?: GroupChatRecord[];
+  activeGroupId?: string | null;
+  externalAgents?: ExternalAgentRecord[];
   museCodeProviders?: MuseCodeProviderRecord[];
   museCodeStatus?: MuseCodeStatus;
   usageLedger?: UsageLedger;
-  skills: SkillRecord[];
-  plugins: PluginRecord[];
+  skills?: SkillRecord[];
+  plugins?: PluginRecord[];
   quickPrompts?: QuickPromptRecord[];
-  siteAdapters: SiteAdaptersSnapshot;
+  siteAdapters?: SiteAdaptersSnapshot;
   settings: AppSettings;
-  globalShortcutActive: boolean;
-  globalShortcutError: string | null;
+  globalShortcutActive?: boolean;
+  globalShortcutError?: string | null;
   notice: string | null;
   userDataDir: string;
-  skillsDir: string;
+  skillsDir?: string;
   updateState?: UpdateState;
   downloads?: DownloadItemRecord[];
   relayState?: RelayState;

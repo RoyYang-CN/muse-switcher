@@ -152,79 +152,95 @@ assert(macRelay.includes("seenE2eeReplayKeys") && macRelay.includes("maxRelayBod
 const macUpdater = read("macos/Sources/Updater.swift");
 assert(macUpdater.includes("/lucaisgrowing/muse-switcher/releases/download/") && macUpdater.includes("--proto-redir"), "macOS Updater: repo path & curl https-only redirect guard present");
 
-// 8. Windows Rust security & reliability invariants
+// 8. Hardened Windows Tauri 2 security & minimal-surface invariants
+const removedWinModules = [
+  "crypto_backup.rs",
+  "group_engine.rs",
+  "group_thread.rs",
+  "local_bridge.rs",
+  "mcp_gateway.rs",
+  "muse_code.rs",
+  "muse_code_proxy.rs",
+  "proxy_relay.rs",
+  "relay.rs",
+  "relay_vault.rs",
+];
+for (const modFile of removedWinModules) {
+  assert(
+    !fs.existsSync(path.join(ROOT, "windows/src-tauri/src", modFile)),
+    `Windows src-tauri/src/${modFile} removed`
+  );
+}
+assert(
+  !cargoToml.includes("reqwest") &&
+    !cargoToml.includes("tokio-tungstenite") &&
+    !cargoToml.includes("local-ip-address") &&
+    !cargoToml.includes('"net"'),
+  "Windows Cargo.toml: zero outbound HTTP/WebSocket/TCP-listener crates"
+);
+assert(
+  !JSON.stringify(tauriConf).includes("dist-mobile"),
+  "Windows tauri.conf.json: zero mobile relay bundle resources"
+);
 const winLib = read("windows/src-tauri/src/lib.rs");
 assert(!winLib.includes("block_on("), "Windows lib.rs: no main-thread block_on deadlock");
+assert(!winLib.includes("tray_update"), "Windows lib.rs: no tray update check entry");
 const winMgr = read("windows/src-tauri/src/manager.rs");
-assert(winMgr.includes("fn is_safe_account_id(") && winMgr.includes("fn safe_profile_dir("), "Windows manager.rs: account profile path traversal guard present");
-assert(winMgr.includes("fn remap_group_chat_account_ids("), "Windows manager.rs: backup import migrates group chat account references");
-assert(winMgr.includes("fn is_safe_external_http_url("), "Windows manager.rs: openExternalUrl http/https scheme guard present");
-const winRelay = read("windows/src-tauri/src/relay.rs");
-assert(winRelay.includes("Bearer {host_token}") && winRelay.includes("probe_relay_worker_supports_header_auth"), "Windows relay.rs: prefers Bearer header auth with explicit v1 Worker version probe");
-assert(winRelay.includes("seen_replay_keys") && winRelay.includes("diag{:08x}"), "Windows relay.rs: E2EE replay guard & zero-padded diag_room present");
-const winProxy = read("windows/src-tauri/src/muse_code_proxy.rs");
-assert(winProxy.includes("is_allowed_loopback_host") && winProxy.includes("MAX_PROXY_RESPONSE_BYTES"), "Windows muse_code_proxy.rs: loopback host & response cap present");
-const winProxyRelay = read("windows/src-tauri/src/proxy_relay.rs");
-assert(winProxyRelay.includes("is_http_connect_200") && winProxyRelay.includes("impl Drop for ProxyRelay"), "Windows proxy_relay.rs: strict CONNECT status & Drop cleanup present");
+assert(
+  winMgr.includes("fn is_safe_account_id(") && winMgr.includes("fn safe_profile_dir("),
+  "Windows manager.rs: account profile path traversal guard present"
+);
+assert(
+  winMgr.includes("fn is_safe_external_http_url("),
+  "Windows manager.rs: openExternalUrl http/https scheme guard present"
+);
+assert(
+  !winMgr.includes("export_cookies") &&
+    !winMgr.includes("continueConversationOnBestAccount") &&
+    !winMgr.includes("ProxyRelay") &&
+    !winMgr.includes("TcpListener"),
+  "Windows manager.rs: zero cookie export, cross-account continuation, or local listener ports"
+);
+const winModels = read("windows/src-tauri/src/models.rs");
+assert(
+  winModels.includes("auto_approve: false") && winModels.includes("auto_check_updates: false"),
+  "Windows models.rs: auto_approve and auto_check_updates default strictly to false"
+);
 const winUpdater = read("windows/src-tauri/src/updater.rs");
-assert(winUpdater.includes("/lucaisgrowing/muse-switcher/releases/download/") && winUpdater.includes("is_trusted_updater_hop"), "Windows updater.rs: repo path & per-hop redirect allowlist present");
-const winGroup = read("windows/src-tauri/src/group_engine.rs");
-assert(winGroup.includes("kill_on_drop(true)") && winGroup.includes("parsed.set_host("), "Windows group_engine.rs: CLI kill_on_drop & trailing-dot DNS pin normalization present");
+assert(
+  winUpdater.includes("pub const UPDATER_DISABLED: bool = true") &&
+    !winUpdater.includes("lucaisgrowing") &&
+    !winUpdater.includes("api.github.com"),
+  "Windows updater.rs: hard-disabled with zero upstream GitHub API references"
+);
 const winScripts = read("windows/src-tauri/src/muse_scripts.rs");
-assert(!winScripts.includes('.replace("__ADAPTER__", &a_json)\n    .replace("__JOB_ID__"'), "Windows muse_scripts.rs: single JSON payload substitution (no chained replace injection)");
+assert(
+  winScripts.includes("window.__museAutoApprove = false"),
+  "Windows muse_scripts.rs: auto-approve defaults to false"
+);
 
-// 9. v1.9.0 Group Chat parity & security invariants
+// 9. Hardened renderer frontend invariants (zero removed UI/IPC surfaces)
+const rendererMain = read("src/renderer/main.ts");
+const rendererBridge = read("src/renderer/bridge.ts");
+for (const forbidden of [
+  "copyAccountCookies",
+  "exportEncryptedBackup",
+  "updateRelayConfig",
+  "getMcpGatewayStatus",
+  "continueConversationOnBestAccount",
+  "sendGroupMessage",
+  "checkForUpdates",
+  "lucaisgrowing",
+]) {
+  assert(
+    !rendererMain.includes(forbidden) && !rendererBridge.includes(forbidden),
+    `Renderer frontend: zero references to removed surface '${forbidden}'`
+  );
+}
 const mermaidLite = read("src/renderer/mermaid-lite.ts").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
 assert(!mermaidLite.includes("foreignObject"), "mermaid-lite.ts: zero <foreignObject> in code (Canvas PNG safe)");
-assert(macApp.includes("stopGroupGeneration") && macApp.includes("saveGroupShareImage") && macApp.includes("runCommanderPipeline"), "macOS AppController: v1.9.0 commander/stop/share IPCs present");
-assert(winMgr.includes("stopGroupGeneration") && winMgr.includes("saveGroupShareImage") && winMgr.includes("run_commander_pipeline"), "Windows manager.rs: v1.9.0 commander/stop/share IPCs present");
-assert(macApp.includes("groupRunGen") && winMgr.includes("group_cancel_flags"), "Both platforms track group generation cancellation cleanly");
 
-// 10. v1.9.1 Shared Relay Vault & Auto-Handoff security invariants
-const macVault = read("macos/Sources/RelayVaultService.swift");
-assert(
-  macVault.includes("resolveSafeLocalVaultRoot") &&
-    macVault.includes("isSafeVaultFileName") &&
-    macVault.includes("O_NOFOLLOW") &&
-    macVault.includes("resolvingSymlinksInPath"),
-  "macOS RelayVaultService: O_NOFOLLOW symlink-safe IO, canonical containment & filename guard present"
-);
-assert(
-  macVault.includes("https://www.googleapis.com/drive/v3/files") &&
-    macVault.includes("NoRedirectRelayVaultDelegate") &&
-    macVault.includes("isValidDriveId") &&
-    macVault.includes("redactToken"),
-  "macOS RelayVaultService: Google Drive host pinned, ID validated, redirects disabled & tokens redacted"
-);
-assert(
-  macVault.includes("autoRelayCooldownMs") &&
-    macApp.includes("relayVaultInFlight") &&
-    macApp.includes("relayVaultLatchedAccounts"),
-  "macOS RelayVault: anti-loop cooldown, hysteresis latch & in-flight reentrancy guard present"
-);
-const winVault = read("windows/src-tauri/src/relay_vault.rs");
-assert(
-  winVault.includes("resolve_safe_local_vault_root") &&
-    winVault.includes("is_safe_vault_file_name") &&
-    winVault.includes("Prefix::Disk") &&
-    winVault.includes("is_symlink_path"),
-  "Windows relay_vault.rs: disk-only UNC block, symlink rejection & filename guard present"
-);
-assert(
-  winVault.includes("https://www.googleapis.com/drive/v3/files") &&
-    winVault.includes("Policy::none()") &&
-    winVault.includes("is_valid_drive_id") &&
-    winVault.includes("to_ascii_lowercase"),
-  "Windows relay_vault.rs: Google Drive pinned, ID validated, redirects disabled & UTF-8-safe XML parser present"
-);
-assert(
-  winVault.includes("AUTO_RELAY_COOLDOWN_MS") &&
-    winMgr.includes("relay_vault_sem") &&
-    winMgr.includes("relay_vault_latched_accounts"),
-  "Windows relay_vault: anti-loop cooldown, hysteresis latch & RAII semaphore guard present"
-);
-
-// 11. Anti-false-logout invariants (never auto-hit /api/logout or invalidate on transient 403 / arbitrary /api/* 401)
+// 10. Anti-false-logout invariants (never auto-hit /api/logout or invalidate on transient 403 / arbitrary /api/* 401)
 assert(
   !macApp.includes("https://muse.ai/api/logout"),
   "macOS AppController: must never auto-navigate to /api/logout on heuristic staleSession"
