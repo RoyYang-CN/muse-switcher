@@ -1,10 +1,10 @@
 {
-  "stars": 205,
+  "stars": 226,
   "downloads": {
-    "mac": 1534,
-    "win": 3711,
-    "android": 1082,
-    "total": 6327
+    "mac": 1653,
+    "win": 4138,
+    "android": 1274,
+    "total": 7065
   },
   "visitors14d": 3133,
   "views14d": 7544,
@@ -98,5 +98,5 @@
       "stars": 205
     }
   ],
-  "updatedAt": "2026-12-26T09:39:36.605Z"
+  "updatedAt": "2026-12-27T09:44:27.209Z"
 }
