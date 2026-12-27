@@ -219,9 +219,19 @@ assert(
   "Windows muse_scripts.rs: auto-approve defaults to false"
 );
 
-// 9. Hardened renderer frontend invariants (zero removed UI/IPC surfaces)
+// 9. Hardened renderer frontend invariants (zero removed UI/IPC surfaces & dead files)
+assert(
+  !fs.existsSync(path.join(ROOT, "src/renderer/capability-sync.ts")),
+  "Renderer frontend: dead file src/renderer/capability-sync.ts removed"
+);
 const rendererMain = read("src/renderer/main.ts");
 const rendererBridge = read("src/renderer/bridge.ts");
+const rendererI18n = read("src/renderer/i18n.ts");
+const rendererI18nDom = read("src/renderer/i18n-dom.ts");
+const rendererI18nDomKo = read("src/renderer/i18n-dom-ko.ts");
+const rendererIcons = read("src/renderer/icons.ts");
+const rendererAutoApproveGuard = read("src/renderer/auto-approve-guard.ts");
+
 for (const forbidden of [
   "copyAccountCookies",
   "exportEncryptedBackup",
@@ -237,6 +247,94 @@ for (const forbidden of [
     `Renderer frontend: zero references to removed surface '${forbidden}'`
   );
 }
+
+// 9b. Zero-residual high-risk keywords & removed feature copy across hardened Windows surface
+// Legitimate retained Auto-Approve ("自动审批" / auto_approve / autoApprove) is explicitly exempted
+// and positively verified to default to false with second confirmation on enable.
+const AUTO_APPROVE_EXEMPT_TERMS = [
+  "auto_approve",
+  "autoApprove",
+  "autoApprovePreferSingle",
+  "自动审批",
+  "Auto-Approve",
+  "auto_approve_confirm",
+];
+assert(
+  AUTO_APPROVE_EXEMPT_TERMS.every((term) =>
+    `${winModels}\n${rendererMain}\n${rendererI18n}\n${rendererAutoApproveGuard}`.includes(term)
+  ),
+  "Hardened surface: explicitly exempts and retains legitimate auto-approve (自动审批) logic & copy"
+);
+assert(
+  rendererAutoApproveGuard.includes("DEFAULT_AUTO_APPROVE = false") &&
+    rendererMain.includes('kind: "auto_approve_confirm"') &&
+    rendererMain.includes("btn-confirm-auto-approve") &&
+    rendererI18n.includes("开启后会代替本人自动点击批准（工具权限）"),
+  "Hardened frontend: auto-approve defaults to false and requires explicit enable confirmation modal"
+);
+
+const hardenedFrontendFiles = [
+  "src/renderer/main.ts",
+  "src/renderer/bridge.ts",
+  "src/renderer/i18n.ts",
+  "src/renderer/i18n-dom.ts",
+  "src/renderer/i18n-dom-ko.ts",
+  "src/renderer/icons.ts",
+  "src/renderer/auto-approve-guard.ts",
+  "src/renderer/index.html",
+];
+const hardenedFrontendZeroResidualRules = [
+  { label: "relay", re: /\brelay\b|relay_vault|Muse Relay|手机互联|公网加密中继|中继地址/i },
+  { label: "mcp_gateway / MCP", re: /mcp_gateway|\bmcp\b|McpGateway|本地\s*MCP|MuseLink|跨号能力同步/i },
+  { label: "proxy_relay / proxy UI", re: /proxy_relay|ProxyRelay|\bproxyUrl\b|独立代理|自定义代理|系统代理|SOCKS5/i },
+  { label: "crypto_backup", re: /crypto_backup|encryptedBackup|加密备份|\.musebackup/i },
+  { label: "webdav", re: /\bwebdav\b|jianguoyun|坚果云/i },
+  { label: "local_bridge", re: /local_bridge|localBridge|本机电脑桥接/i },
+  { label: "muse_code", re: /muse_code|muse_code_proxy|Muse Code/i },
+  { label: "group_chat", re: /group_engine|group_thread|sendGroupMessage|群聊室|新建群聊|多号群聊|多号协同群聊|指挥官派活/i },
+  { label: "mobile_sync", re: /mobile_relay|mobileBaseUrl|手机端远程连接|扫码配对/i },
+  { label: "updater_ui", re: /checkForUpdates|installUpdate|软件更新与自动升级|检查更新|立即自动更新|GitHub Releases/i },
+  { label: "capability_sync", re: /capability-sync|capability_sync|capHubTitle|buildAuditCapabilitiesPrompt/i },
+  { label: "cookie_export_import", re: /copyAccountCookies|复制\s*Cookie|导入\s*Cookie/i },
+  { label: "pipeline_and_spaces", re: /多号生产线|Shared Spaces|空间接力/i },
+];
+for (const rel of hardenedFrontendFiles) {
+  const content = read(rel);
+  const hits = hardenedFrontendZeroResidualRules.filter((r) => r.re.test(content)).map((r) => r.label);
+  assert(
+    hits.length === 0,
+    `Zero-residual high-risk scan (${rel}): clean${hits.length ? ` (matched: ${hits.join(", ")})` : ""}`
+  );
+}
+
+const hardenedRustFiles = [
+  "windows/src-tauri/src/lib.rs",
+  "windows/src-tauri/src/main.rs",
+  "windows/src-tauri/src/manager.rs",
+  "windows/src-tauri/src/models.rs",
+  "windows/src-tauri/src/muse_scripts.rs",
+  "windows/src-tauri/src/updater.rs",
+];
+const hardenedRustZeroResidualRules = [
+  { label: "relay", re: /\brelay\b|relay_vault|RelayService/i },
+  { label: "mcp_gateway", re: /mcp_gateway|McpGateway/i },
+  { label: "proxy_relay", re: /proxy_relay|ProxyRelay/i },
+  { label: "crypto_backup", re: /crypto_backup|export_encrypted_backup|import_encrypted_backup/i },
+  { label: "webdav", re: /\bwebdav\b/i },
+  { label: "local_bridge", re: /local_bridge|LocalBridge/i },
+  { label: "muse_code", re: /muse_code|MuseCode/i },
+  { label: "group_engine", re: /group_engine|group_thread|GroupEngine/i },
+];
+for (const rel of hardenedRustFiles) {
+  // Strip #[cfg(test)] blocks so legacy-store compatibility fixtures in unit tests are allowed
+  const prodSource = read(rel).split("#[cfg(test)]")[0];
+  const hits = hardenedRustZeroResidualRules.filter((r) => r.re.test(prodSource)).map((r) => r.label);
+  assert(
+    hits.length === 0,
+    `Zero-residual high-risk scan (${rel}): clean${hits.length ? ` (matched: ${hits.join(", ")})` : ""}`
+  );
+}
+
 const mermaidLite = read("src/renderer/mermaid-lite.ts").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
 assert(!mermaidLite.includes("foreignObject"), "mermaid-lite.ts: zero <foreignObject> in code (Canvas PNG safe)");
 

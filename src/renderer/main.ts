@@ -6,6 +6,11 @@ import type {
   ManagerSnapshot,
   MuseAccountRecord,
 } from "../shared/types";
+import {
+  createAutoApproveController,
+  DEFAULT_AUTO_APPROVE,
+  normalizeAutoApproveSetting,
+} from "./auto-approve-guard";
 import type { HardenedSection, MuseDesktopApi } from "./bridge";
 import { createNativeMuseApi } from "./bridge";
 import { loadLanguagePref, resolveLang, saveLanguagePref, t } from "./i18n";
@@ -71,9 +76,18 @@ type ModalState =
       timezone: string;
     }
   | { kind: "downloads" }
-  | { kind: "pin_setup"; error?: string };
+  | { kind: "pin_setup"; error?: string }
+  | { kind: "auto_approve_confirm" };
 
 let modal: ModalState = null;
+
+const autoApproveController = createAutoApproveController({
+  initialEnabled: DEFAULT_AUTO_APPROVE,
+  persist: async (enabled) => {
+    snapshot = await api.updateSettings({ autoApprove: enabled });
+    return normalizeAutoApproveSetting(snapshot.settings.autoApprove);
+  },
+});
 
 function isWinPlatform(): boolean {
   return snapshot?.platform === "win32";
@@ -334,6 +348,9 @@ function avatarGradientFor(seed: string): string {
 }
 
 async function openModal(next: ModalState): Promise<void> {
+  if (modal?.kind === "auto_approve_confirm" && next?.kind !== "auto_approve_confirm") {
+    autoApproveController.cancelEnable();
+  }
   modalNeedsAnim = next !== null && modal === null;
   modal = next;
   await api.setModalOpen(Boolean(next));
@@ -848,7 +865,7 @@ function renderAccountsStage(): string {
               <div class="atelier-emblem">${BRAND_LOGO_SVG}</div>
               <div class="atelier-kicker">MULTI MUSE · HARDENED WINDOWS</div>
               <h2>在一个极简窗口里，<br/>安全切换多个 Muse</h2>
-              <p>每个 Meta Muse 账号拥有完全独立的 WebView2 本地数据目录，100% 物理隔离；无多余开放端口、无 Cookie 导出、无远程中继与自动更新外联。</p>
+              <p>每个 Meta Muse 账号拥有完全独立的 WebView2 本地数据目录，100% 物理隔离；无多余本地监听端口，无非必要的外部网络请求。</p>
               <div class="atelier-actions">
                 <button class="btn primary" id="btn-empty-add">${ICO.plus} 添加 Muse 账号</button>
               </div>
@@ -876,7 +893,7 @@ function renderAccountsStage(): string {
                   <div class="step-num">03</div>
                   <div>
                     <strong>自动审批默认关闭</strong>
-                    <span>工具权限自动审批保持独立可选开关且默认关闭，高危操作严格拦截。</span>
+                    <span>工具权限自动审批保持独立可选开关且默认关闭，开启前需二次确认，高危操作严格拦截。</span>
                   </div>
                 </div>
               </div>
@@ -1005,7 +1022,7 @@ function renderSettingsStage(): string {
                 <strong>${bi("工具权限自动审批（默认关闭）", "Auto-Approve Tool Permissions (Off by Default)")}</strong>
                 <small>${bi("手动开启后自动点击 Muse 工具授权弹窗，始终严格拦截删除、登出、支付、改密及对外共享等高危操作。", "When enabled, clicks Muse tool approval prompts while blocking destructive, logout, payment, and sharing actions.")}</small>
               </div>
-              <input type="checkbox" class="switch" id="set-auto-approve" ${st.autoApprove ? "checked" : ""} />
+              <input type="checkbox" class="switch" id="set-auto-approve" ${normalizeAutoApproveSetting(st.autoApprove) ? "checked" : ""} />
             </div>
             <div class="toggle-row">
               <div>
@@ -1026,7 +1043,7 @@ function renderSettingsStage(): string {
                 <strong>${bi("最大后台预热账号数", "Max Warm Background Accounts")}</strong>
                 <small>${bi("保留最近使用的账号容器在后台以便秒切；设为 1 可获得最低内存占用与最稳妥的单活节奏。", "Keeps recently used accounts warm for instant switching; set to 1 for lowest memory usage.")}</small>
               </div>
-              <select id="set-same-proxy-limit" class="select" style="min-width:205px">
+              <select id="set-warm-account-limit" class="select" style="min-width:205px">
                 ${[
                   { v: 1, label: "仅当前 1 个（最稳妥）" },
                   { v: 2, label: "最多 2 个（推荐）" },
@@ -1138,8 +1155,8 @@ function renderSettingsStage(): string {
                 <div class="hint-text">数据目录：<code>${esc(snapshot.userDataDir)}</code></div>
                 <div class="hint-text" style="margin-top:6px">
                   ${bi(
-                    "已彻底移除：Cookie 导出/加密备份、远程中继/手机同步、本地代理/MCP/Muse Code 监听端口、跨账号续聊/群聊数据库与上游自动更新检查。",
-                    "Permanently removed: Cookie export/backup, remote relay/mobile sync, local proxy/MCP/Muse Code listeners, cross-account group chat/continuation, and upstream auto-updater."
+                    "安全精简模式：仅保留独立账号容器隔离、登录态与额度/头像同步及默认关闭的自动审批开关，无多余本地监听端口与额外外联能力。",
+                    "Hardened minimal profile: isolated per-account containers, login/quota/avatar sync, and an opt-in auto-approve toggle (off by default), with zero extra listening ports or external sync services."
                   )}
                 </div>
               </div>
@@ -1303,6 +1320,27 @@ function renderModal(): string {
           <div class="modal-foot">
             <button class="btn" id="btn-cancel-modal">取消</button>
             <button class="btn primary" id="btn-submit-pin">${bi("保存 PIN", "Save PIN")}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (modal.kind === "auto_approve_confirm") {
+    return `
+      <div class="${modalBackdropCls}" id="modal-backdrop">
+        <div class="${modalBoxCls}" id="auto-approve-confirm-modal" style="max-width:480px" role="dialog" aria-modal="true">
+          <div class="modal-head">
+            <span>${ICO.shield} ${esc(t("autoApproveConfirmTitle", languagePref))}</span>
+            <button class="icon-op" id="btn-close-modal" title="${esc(t("autoApproveConfirmCancel", languagePref))}">${ICO.close}</button>
+          </div>
+          <div class="modal-body">
+            <p style="margin:0;line-height:1.6">${esc(t("autoApproveConfirmBody", languagePref))}</p>
+            <div class="msg-err" style="line-height:1.55">${esc(t("autoApproveConfirmRisk", languagePref))}</div>
+          </div>
+          <div class="modal-foot">
+            <button class="btn" id="btn-cancel-modal">${esc(t("autoApproveConfirmCancel", languagePref))}</button>
+            <button class="btn danger" id="btn-confirm-auto-approve">${esc(t("autoApproveConfirmOk", languagePref))}</button>
           </div>
         </div>
       </div>
@@ -1797,13 +1835,24 @@ function bindEvents(): void {
 
   // Settings controls
   document.getElementById("set-auto-approve")?.addEventListener("change", async (e) => {
-    const enabled = (e.target as HTMLInputElement).checked;
-    snapshot = await api.updateSettings({ autoApprove: enabled });
-    showToast(
-      enabled
-        ? bi("已开启自动审批（高危操作仍严格拦截）", "Auto-approve enabled (high-risk actions remain blocked)")
-        : bi("已关闭自动审批", "Auto-approve disabled")
-    );
+    const toggle = e.target as HTMLInputElement;
+    const nextChecked = toggle.checked;
+    autoApproveController.syncFromSettings(snapshot?.settings.autoApprove);
+    try {
+      const outcome = await autoApproveController.requestToggle(nextChecked);
+      if (outcome.needsConfirm) {
+        // Revert UI checkbox immediately; only confirmed action may persist true.
+        toggle.checked = false;
+        await openModal({ kind: "auto_approve_confirm" });
+        return;
+      }
+      if (outcome.persisted) {
+        showToast(bi("已关闭自动审批", "Auto-approve disabled"));
+      }
+    } catch (err) {
+      toggle.checked = normalizeAutoApproveSetting(snapshot?.settings.autoApprove);
+      showToast(String(err), true);
+    }
   });
 
   document.getElementById("set-auto-approve-mode")?.addEventListener("change", async (e) => {
@@ -1812,7 +1861,7 @@ function bindEvents(): void {
     render();
   });
 
-  document.getElementById("set-same-proxy-limit")?.addEventListener("change", async (e) => {
+  document.getElementById("set-warm-account-limit")?.addEventListener("change", async (e) => {
     const val = Number((e.target as HTMLSelectElement).value) || 2;
     snapshot = await api.updateSettings({
       sameProxyWarmLimit: val,
@@ -1997,6 +2046,24 @@ function bindEvents(): void {
       } catch {}
       await openModal(null);
       showToast(bi("已启用应用隐私 PIN 锁", "Privacy PIN lock enabled"));
+    });
+  }
+
+  if (modal?.kind === "auto_approve_confirm") {
+    document.getElementById("btn-confirm-auto-approve")?.addEventListener("click", async () => {
+      try {
+        const res = await autoApproveController.confirmEnable();
+        await openModal(null);
+        if (res.state.enabled) {
+          showToast(
+            bi("已开启自动审批（高危操作仍严格拦截）", "Auto-approve enabled (high-risk actions remain blocked)")
+          );
+        }
+      } catch (err) {
+        autoApproveController.cancelEnable();
+        await openModal(null);
+        showToast(String(err), true);
+      }
     });
   }
 }
@@ -2190,6 +2257,7 @@ async function init(): Promise<void> {
       return;
     }
     snapshot = next;
+    autoApproveController.syncFromSettings(next.settings.autoApprove);
     if (modal && modal.kind !== "downloads") {
       return;
     }
@@ -2197,6 +2265,7 @@ async function init(): Promise<void> {
   });
 
   snapshot = await api.getSnapshot();
+  autoApproveController.syncFromSettings(snapshot.settings.autoApprove);
   document.documentElement.dataset.platform = snapshot.platform || "win32";
   render();
 }

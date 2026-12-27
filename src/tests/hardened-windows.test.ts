@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import {
+  createAutoApproveController,
+  DEFAULT_AUTO_APPROVE,
+  normalizeAutoApproveSetting,
+} from "../renderer/auto-approve-guard";
+import { t } from "../renderer/i18n";
 
 const ROOT = path.resolve(__dirname, "..", "..");
 
@@ -50,10 +56,22 @@ test("hardened Windows backend enforces auto_approve=false default and offline u
   assert.equal(scripts.includes("window.__museAutoApprove = false"), true);
 });
 
-test("hardened renderer frontend exposes zero removed UI or IPC entrypoints", () => {
-  const mainTs = readRel("src/renderer/main.ts");
-  const bridgeTs = readRel("src/renderer/bridge.ts");
-  const combined = `${mainTs}\n${bridgeTs}`;
+test("hardened renderer frontend removes dead files and exposes zero removed UI/i18n surfaces", () => {
+  assert.equal(
+    fs.existsSync(path.join(ROOT, "src/renderer/capability-sync.ts")),
+    false,
+    "expected dead capability-sync.ts to be removed"
+  );
+
+  const combined = [
+    readRel("src/renderer/main.ts"),
+    readRel("src/renderer/bridge.ts"),
+    readRel("src/renderer/i18n.ts"),
+    readRel("src/renderer/i18n-dom.ts"),
+    readRel("src/renderer/i18n-dom-ko.ts"),
+    readRel("src/renderer/icons.ts"),
+  ].join("\n");
+
   for (const forbidden of [
     "copyAccountCookies",
     "exportEncryptedBackup",
@@ -69,7 +87,112 @@ test("hardened renderer frontend exposes zero removed UI or IPC entrypoints", ()
     "installUpdate",
     "lucaisgrowing",
     "museswitcher.org",
+    "Muse Relay",
+    "Muse Code",
+    "WebDAV",
+    "mcp_gateway",
+    "proxy_relay",
+    "crypto_backup",
+    "群聊室",
+    "手机互联",
+    "加密备份",
+    "检查更新",
   ]) {
     assert.equal(combined.includes(forbidden), false, `frontend must not reference ${forbidden}`);
   }
+});
+
+test("auto-approve guard defaults strictly to false", () => {
+  assert.equal(DEFAULT_AUTO_APPROVE, false);
+  assert.equal(normalizeAutoApproveSetting(undefined), false);
+  assert.equal(normalizeAutoApproveSetting(false), false);
+  assert.equal(normalizeAutoApproveSetting(true), true);
+
+  const persistedCalls: boolean[] = [];
+  const ctrl = createAutoApproveController({
+    persist: async (val) => {
+      persistedCalls.push(val);
+      return val;
+    },
+  });
+  assert.deepEqual(ctrl.getState(), { enabled: false, confirmModalOpen: false });
+  assert.deepEqual(persistedCalls, []);
+});
+
+test("auto-approve enable opens second confirmation and cancelling keeps it OFF without persisting true", async () => {
+  const persistedCalls: boolean[] = [];
+  const ctrl = createAutoApproveController({
+    persist: async (val) => {
+      persistedCalls.push(val);
+      return val;
+    },
+  });
+
+  // User flips switch from OFF -> ON
+  const req = await ctrl.requestToggle(true);
+  assert.equal(req.needsConfirm, true);
+  assert.equal(req.persisted, false);
+  assert.deepEqual(req.state, { enabled: false, confirmModalOpen: true });
+  assert.deepEqual(persistedCalls, []);
+
+  // User clicks Cancel or closes modal
+  const afterCancel = ctrl.cancelEnable();
+  assert.deepEqual(afterCancel, { enabled: false, confirmModalOpen: false });
+  assert.deepEqual(persistedCalls, []);
+
+  // Even calling confirmEnable after cancel must be a no-op
+  const staleConfirm = await ctrl.confirmEnable();
+  assert.equal(staleConfirm.persisted, false);
+  assert.deepEqual(staleConfirm.state, { enabled: false, confirmModalOpen: false });
+  assert.deepEqual(persistedCalls, []);
+});
+
+test("auto-approve enable persists true ONLY after explicit confirmation, and disabling works immediately", async () => {
+  const persistedCalls: boolean[] = [];
+  const ctrl = createAutoApproveController({
+    persist: async (val) => {
+      persistedCalls.push(val);
+      return val;
+    },
+  });
+
+  const req = await ctrl.requestToggle(true);
+  assert.equal(req.needsConfirm, true);
+  assert.deepEqual(persistedCalls, []);
+
+  const confirmed = await ctrl.confirmEnable();
+  assert.equal(confirmed.persisted, true);
+  assert.deepEqual(confirmed.state, { enabled: true, confirmModalOpen: false });
+  assert.deepEqual(persistedCalls, [true]);
+
+  // Turning OFF from ON persists false immediately without needing confirmation
+  const disableReq = await ctrl.requestToggle(false);
+  assert.equal(disableReq.needsConfirm, false);
+  assert.equal(disableReq.persisted, true);
+  assert.deepEqual(disableReq.state, { enabled: false, confirmModalOpen: false });
+  assert.deepEqual(persistedCalls, [true, false]);
+});
+
+test("auto-approve confirmation failure keeps switch OFF", async () => {
+  const ctrl = createAutoApproveController({
+    persist: async () => {
+      throw new Error("disk error");
+    },
+  });
+
+  await ctrl.requestToggle(true);
+  await assert.rejects(() => ctrl.confirmEnable(), /disk error/);
+  assert.deepEqual(ctrl.getState(), { enabled: false, confirmModalOpen: false });
+});
+
+test("auto-approve confirmation dialog copy clearly states auto-click behavior and risk warning", () => {
+  const zhBody = t("autoApproveConfirmBody", "zh-CN");
+  const zhRisk = t("autoApproveConfirmRisk", "zh-CN");
+  assert.equal(zhBody.includes("开启后会代替本人自动点击批准（工具权限）"), true);
+  assert.equal(zhRisk.includes("风险提示"), true);
+
+  const enBody = t("autoApproveConfirmBody", "en-US");
+  const enRisk = t("autoApproveConfirmRisk", "en-US");
+  assert.match(enBody, /automatically click Approve \(tool permissions\)/i);
+  assert.match(enRisk, /Risk Warning/i);
 });
